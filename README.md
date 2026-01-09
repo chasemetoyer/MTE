@@ -1,20 +1,21 @@
 # MTE - Music To Environment
 
-A research project exploring controllable mappings from audio-derived embeddings to persistent world-generation parameters in Unreal Engine.
+A research project exploring controllable mappings from audio-derived features to persistent world parameters in Unreal Engine.
 
 ## Overview
 
-This pipeline extracts audio features (RMS energy) and translates them into control parameters that drive real-time visualizations in Unreal Engine 5.
+This pipeline extracts audio features (RMS energy, spectral centroid, onset strength) and translates them into control parameters that drive real-time visualizations in Unreal Engine 5.
 
 ```
-Audio File → Energy Extraction → Parameter Mapping → Unreal Engine Animation
+Audio File -> Feature Extraction -> Parameter Mapping -> Unreal Engine Animation
 ```
 
 ## Features
 
 - **Deterministic Audio Analysis**: Bit-identical outputs on repeated runs
-- **Flexible Parameter Mapping**: Energy → Lighting, Fog, Color, Scale
-- **Unreal Engine Integration**: Automated Level Sequence generation via Python
+- **Smoothed Control Signals**: Exponential and moving-average smoothing for stable animation
+- **Expanded Parameter Mapping**: Lighting intensity, fog density, color temperature, wind strength, and scene presets
+- **Unreal Engine Integration**: Automated Level Sequence generation via Python with auto-spawned actors
 
 ## Pipeline
 
@@ -29,7 +30,12 @@ Audio File → Energy Extraction → Parameter Mapping → Unreal Engine Animati
 ```bash
 # Create virtual environment
 python -m venv .venv
-source .venv/bin/activate  # macOS/Linux
+
+# Activate (Windows PowerShell)
+.\.venv\Scripts\Activate.ps1
+
+# Activate (macOS/Linux)
+source .venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
@@ -37,25 +43,24 @@ pip install -r requirements.txt
 
 ## Usage
 
-### 1. Extract Energy from Audio
+### 1. Extract Features From Audio
 
 ```bash
-python extract_energy.py your_audio.mp3 output_energy.json
+python extract_energy.py your_audio.mp3 --output output_energy.json --smoothing-alpha 0.2
 ```
 
 ### 2. Map to Control Parameters
 
 ```bash
-python map_parameters.py output_energy.json control_parameters.json
+python map_parameters.py output_energy.json --output control_parameters.json --ma-window 7 --scene-window-seconds 15
 ```
 
 ### 3. Generate Unreal Animation
 
-In Unreal Engine's Python console (Output Log → Cmd dropdown → Python):
+In Unreal Engine's Python console (Output Log -> Cmd dropdown -> Python):
 
 ```python
-filename = "/path/to/MTE/unreal_bridge.py"
-with open(filename) as f: exec(f.read())
+exec(open(r"C:\path\to\MTE\unreal_bridge.py").read())
 ```
 
 Then open `/Game/Generated/MusicSequence` and play.
@@ -64,29 +69,39 @@ Then open `/Game/Generated/MusicSequence` and play.
 
 - Unreal Engine 5.x
 - **Python Editor Script Plugin** enabled
-- Project with basic lighting setup
-
-## File Structure
-
-```
-MTE/
-├── extract_energy.py      # Audio → RMS energy JSON
-├── map_parameters.py      # Energy → control parameters
-├── plot_energy.py         # Visualization utility
-├── unreal_bridge.py       # Unreal Sequence generator
-├── generate_test_audio.py # Synthetic test audio
-├── requirements.txt
-└── .gitignore
-```
+- Project with basic lighting setup (Directional Light and SkyLight recommended)
+- Optional: Exponential Height Fog and Wind Directional Source (auto-spawned if missing)
 
 ## Parameter Mappings
 
 | Audio Feature | World Parameter | Relationship |
 |---------------|-----------------|--------------|
-| Energy (High) | Lighting Intensity | Bright |
-| Energy (Low)  | Fog Density | Dense |
-| Energy (High) | Light Color | Red |
-| Energy (Low)  | Light Color | Blue |
+| Energy (High) | Lighting Intensity | Brighter |
+| Energy (Low)  | Fog Density | Denser |
+| Spectral Centroid (Low) | Color Temperature | Warmer |
+| Spectral Centroid (High) | Color Temperature | Cooler |
+| Onset Strength (High) | Wind Strength | Stronger gusts |
+| Scene Preset | Lighting + Fog Multipliers | Calm / Building / Intense / Transition |
+
+## Notes
+
+- `unreal_bridge.py` auto-spawns `MusicDirectionalLight`, `MusicSkyLight`, `MusicFog`, and `MusicWind` if they do not exist.
+- To enable realtime sky capture, select `MusicSkyLight` and enable `Real Time Capture` in the Details panel.
+- If Unreal logs "Could not find JSON", regenerate `control_parameters.json` by running steps 1-2 first.
+- Avoid a trailing backslash when running the Unreal Python `exec` command.
+
+## File Structure
+
+```
+MTE/
+  extract_energy.py       # Audio feature extraction
+  map_parameters.py       # Feature-to-parameter mapping
+  plot_energy.py          # Visualization utility
+  unreal_bridge.py        # Unreal sequence generator
+  generate_test_audio.py  # Synthetic test audio
+  requirements.txt
+  .gitignore
+```
 
 ## License
 

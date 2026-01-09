@@ -3,10 +3,98 @@ import json
 import os
 
 # SETTINGS
-JSON_PATH = "/Users/chasemetoyer/Desktop/MTE/control_parameters.json"
+JSON_PATH = r"C:\Users\cmeto\Desktop\MTE\control_parameters.json"
 ACTOR_NAME = "MusicCube"
 SEQUENCE_NAME = "MusicSequence"
 ASSET_PATH = "/Game/Generated"
+SKY_LIGHT_NAME = "MusicSkyLight"
+DIR_LIGHT_NAME = "MusicDirectionalLight"
+FOG_ACTOR_NAME = "MusicFog"
+WIND_ACTOR_NAME = "MusicWind"
+
+DIRECTIONAL_INTENSITY_BASE = 2.0
+DIRECTIONAL_INTENSITY_SCALE = 8.0
+FOG_DENSITY_SCALE = 0.05
+WIND_STRENGTH_SCALE = 1.0
+TEMPERATURE_BLEND = 0.4
+TRANSITION_BLEND = 0.7
+
+WARM_TEMPERATURE_COLOR = unreal.LinearColor(1.0, 0.7, 0.4, 1.0)
+COOL_TEMPERATURE_COLOR = unreal.LinearColor(0.5, 0.7, 1.0, 1.0)
+
+PRESET_COLORS = {
+    "calm": unreal.LinearColor(1.0, 0.85, 0.7, 1.0),
+    "building": unreal.LinearColor(1.0, 0.6, 0.35, 1.0),
+    "intense": unreal.LinearColor(0.4, 0.5, 1.0, 1.0)
+}
+
+PRESET_INTENSITY_MULTIPLIER = {
+    "calm": 0.8,
+    "building": 1.0,
+    "intense": 1.2,
+    "transition": 1.0
+}
+
+PRESET_FOG_MULTIPLIER = {
+    "calm": 1.2,
+    "building": 1.0,
+    "intense": 0.6,
+    "transition": 1.0
+}
+
+
+def clamp(value, minimum=0.0, maximum=1.0):
+    return min(max(value, minimum), maximum)
+
+
+def lerp(start, end, alpha):
+    return start + (end - start) * alpha
+
+
+def lerp_color(color_a, color_b, alpha):
+    return unreal.LinearColor(
+        lerp(color_a.r, color_b.r, alpha),
+        lerp(color_a.g, color_b.g, alpha),
+        lerp(color_a.b, color_b.b, alpha),
+        1.0
+    )
+
+
+def time_to_frame_number(seconds, frame_rate):
+    frame_idx = int(seconds * frame_rate.numerator / frame_rate.denominator)
+    return unreal.FrameNumber(frame_idx)
+
+
+def find_actor_by_label(label):
+    actor_subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    for actor in actor_subsystem.get_all_level_actors():
+        try:
+            if actor.get_actor_label() == label:
+                return actor
+        except Exception:
+            continue
+    return None
+
+
+def find_first_actor_by_class(actor_class):
+    actor_subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    for actor in actor_subsystem.get_all_level_actors():
+        try:
+            if actor.is_a(actor_class):
+                return actor
+        except Exception:
+            continue
+    return None
+
+
+def get_component(actor, component_class):
+    if not actor:
+        return None
+    try:
+        return actor.get_component_by_class(component_class)
+    except Exception:
+        return None
+
 
 def main():
     # 1. Load Data
@@ -16,7 +104,11 @@ def main():
 
     with open(JSON_PATH, 'r') as f:
         data = json.load(f)
-    
+
+    if not data:
+        unreal.log_error("Control parameter JSON contains no frames.")
+        return
+
     unreal.log(f"Loaded {len(data)} frames of data.")
 
     # 2. Setup World
@@ -27,12 +119,7 @@ def main():
     actor_location = unreal.Vector(0, 0, 100)
     
     # Check if actor exists
-    found_actors = unreal.EditorLevelLibrary.get_all_level_actors()
-    cube_actor = None
-    for actor in found_actors:
-        if actor.get_actor_label() == ACTOR_NAME:
-            cube_actor = actor
-            break
+    cube_actor = find_actor_by_label(ACTOR_NAME)
             
     if not cube_actor:
         cube_actor = unreal.EditorLevelLibrary.spawn_actor_from_class(unreal.StaticMeshActor, actor_location)
@@ -69,23 +156,26 @@ def main():
     # OR create a Material Instance dynamic. 
     # Doing MID in Python Editor script for a sequence is complex.
     # EASIEST PATH: Animate Transform (Scale) based on energy? 
-    # USER SPECIFIED: "Low energy -> blue, High energy -> red".
+    # Color is driven by spectral centroid with scene preset blending.
     
     # OK, let's create a simple material that has a vector parameter "Color".
     # Since we can't easily create a material graph from scratch in Python minimal script,
     # VALID SHORTCUT: Animate the "LightColor" of a PointLightComponent.
     # Let's add a PointLightComponent to the Cube or just spawn a PointLight.
     
-    # Let's spawn a PointLight right above the cube.
+    # Let's spawn a PointLight right above the cube for visualization.
     light_location = actor_location + unreal.Vector(0, 0, 150)
-    light_actor = unreal.EditorLevelLibrary.spawn_actor_from_class(unreal.PointLight, light_location)
-    light_actor.set_actor_label(ACTOR_NAME + "_Light")
+    light_actor = find_actor_by_label(ACTOR_NAME + "_Light")
+    if not light_actor:
+        light_actor = unreal.EditorLevelLibrary.spawn_actor_from_class(unreal.PointLight, light_location)
+        light_actor.set_actor_label(ACTOR_NAME + "_Light")
+
     light_component = light_actor.light_component
-    
-    # CRITICAL: Ensure Light is Movable so it can animate dynamically
+
+    # Ensure Light is Movable so it can animate dynamically
     light_component.set_mobility(unreal.ComponentMobility.MOVABLE)
     # Increase intensity to be visible
-    light_component.set_intensity(5000.0) 
+    light_component.set_intensity(5000.0)
     # Increase attenuation radius
     light_component.set_attenuation_radius(1000.0)
     
@@ -147,44 +237,158 @@ def main():
     red_channel = channels[0]
     green_channel = channels[1]
     blue_channel = channels[2]
+
+    # Directional Light for scene-wide color temperature control
+    directional_light = find_actor_by_label(DIR_LIGHT_NAME)
+    if not directional_light:
+        directional_light = find_first_actor_by_class(unreal.DirectionalLight)
+    if not directional_light:
+        directional_light = unreal.EditorLevelLibrary.spawn_actor_from_class(
+            unreal.DirectionalLight,
+            unreal.Vector(0, 0, 300)
+        )
+        directional_light.set_actor_label(DIR_LIGHT_NAME)
+        unreal.log("Spawned new MusicDirectionalLight.")
+    else:
+        unreal.log("Found existing DirectionalLight.")
+
+    directional_component = directional_light.light_component
+    directional_component.set_mobility(unreal.ComponentMobility.MOVABLE)
+
+    directional_component_binding = level_sequence.add_possessable(directional_component)
+    dir_color_track = directional_component_binding.add_track(unreal.MovieSceneColorTrack)
+    dir_color_track.set_property_name_and_path("LightColor", "LightColor")
+
+    dir_color_section = dir_color_track.add_section()
+    dir_color_section.set_start_frame_seconds(0)
+    dir_color_section.set_end_frame_seconds(data[-1]['t'])
+
+    dir_color_channels = dir_color_section.get_all_channels()
+    if len(dir_color_channels) < 3:
+        unreal.log_error(f"Not enough channels in directional light color track: {len(dir_color_channels)}")
+        return
+
+    dir_red_channel = dir_color_channels[0]
+    dir_green_channel = dir_color_channels[1]
+    dir_blue_channel = dir_color_channels[2]
+
+    dir_intensity_track = directional_component_binding.add_track(unreal.MovieSceneFloatTrack)
+    dir_intensity_track.set_property_name_and_path("Intensity", "Intensity")
+
+    dir_intensity_section = dir_intensity_track.add_section()
+    dir_intensity_section.set_start_frame_seconds(0)
+    dir_intensity_section.set_end_frame_seconds(data[-1]['t'])
+
+    dir_intensity_channel = dir_intensity_section.get_all_channels()[0]
+
+    # Optional scene effects: fog and wind
+    fog_density_channel = None
+    fog_actor = find_actor_by_label(FOG_ACTOR_NAME)
+    if not fog_actor:
+        fog_actor = find_first_actor_by_class(unreal.ExponentialHeightFog)
+    if not fog_actor:
+        fog_actor = unreal.EditorLevelLibrary.spawn_actor_from_class(
+            unreal.ExponentialHeightFog,
+            unreal.Vector(0, 0, 0)
+        )
+        fog_actor.set_actor_label(FOG_ACTOR_NAME)
+        unreal.log("Spawned new MusicFog.")
+
+    fog_component = get_component(fog_actor, unreal.ExponentialHeightFogComponent)
+    if fog_component:
+        fog_binding = level_sequence.add_possessable(fog_component)
+        fog_track = fog_binding.add_track(unreal.MovieSceneFloatTrack)
+        fog_track.set_property_name_and_path("FogDensity", "FogDensity")
+
+        fog_section = fog_track.add_section()
+        fog_section.set_start_frame_seconds(0)
+        fog_section.set_end_frame_seconds(data[-1]['t'])
+
+        fog_density_channel = fog_section.get_all_channels()[0]
+    else:
+        unreal.log_warning("No ExponentialHeightFog component found. Skipping fog animation.")
+
+    wind_strength_channel = None
+    wind_actor = find_actor_by_label(WIND_ACTOR_NAME)
+    if not wind_actor:
+        wind_actor = find_first_actor_by_class(unreal.WindDirectionalSource)
+    if not wind_actor:
+        wind_actor = unreal.EditorLevelLibrary.spawn_actor_from_class(
+            unreal.WindDirectionalSource,
+            unreal.Vector(0, 0, 300)
+        )
+        wind_actor.set_actor_label(WIND_ACTOR_NAME)
+        unreal.log("Spawned new MusicWind.")
+
+    wind_component = get_component(wind_actor, unreal.WindDirectionalSourceComponent)
+    if wind_component:
+        wind_binding = level_sequence.add_possessable(wind_component)
+        wind_track = wind_binding.add_track(unreal.MovieSceneFloatTrack)
+        wind_track.set_property_name_and_path("Strength", "Strength")
+
+        wind_section = wind_track.add_section()
+        wind_section.set_start_frame_seconds(0)
+        wind_section.set_end_frame_seconds(data[-1]['t'])
+
+        wind_strength_channel = wind_section.get_all_channels()[0]
+    else:
+        unreal.log_warning("No WindDirectionalSource component found. Skipping wind animation.")
     
     frame_rate = level_sequence.get_display_rate()
-    
+    last_preset_color = PRESET_COLORS.get("building", WARM_TEMPERATURE_COLOR)
+
     for entry in data:
         t = entry['t']
         params = entry['parameters']
-        
-        energy = params.get('lighting_intensity', 0.0)
-        
-        r_val = energy
-        g_val = 0.0
-        b_val = 1.0 - energy
-        
-        
-        # Calculate frame number
-        # IMPORTANT: FrameNumber takes a frame index (int).
-        # We must align with the Tick Resolution (usually 24000 ticks/sec or similar internal).
-        # However, `level_sequence.get_display_rate()` usually returns 30fps or 24fps.
-        # But `add_key` expects frame Number in Display Rate? No, usually in Tick Resolution if using FFrameNumber directly 
-        # but Python API usually simplifies this... OR complicates it.
-        
-        # Let's try converting time to seconds directly via `unreal.FrameTime`.
-        # Actually, simpler: Use `set_start_frame_seconds` etc implies standard display rate?
-        
-        # Let's trust the frame conversion but check the inputs.
-        # t is seconds. frame_rate is 30/1.
-        # frame_index = t * 30.
-        
-        frame_idx = int(t * frame_rate.numerator / frame_rate.denominator)
-        frame_number = unreal.FrameNumber(frame_idx)
-        
-        # Add keys
-        # Set Interpolation to Linear to ensure smooth transition
-        # But add_key just adds it.
-        
+
+        lighting_intensity = clamp(params.get('lighting_intensity', 0.0))
+        color_temperature = clamp(params.get('color_temperature', 0.0))
+        fog_density = clamp(params.get('fog_density', 0.0))
+        wind_strength = clamp(params.get('wind_strength', 0.0))
+        scene_preset = params.get('scene_preset', 'transition')
+
+        temperature_color = lerp_color(WARM_TEMPERATURE_COLOR, COOL_TEMPERATURE_COLOR, color_temperature)
+
+        preset_color = PRESET_COLORS.get(scene_preset)
+        if preset_color:
+            last_preset_color = preset_color
+        else:
+            preset_color = last_preset_color or WARM_TEMPERATURE_COLOR
+
+        blend_factor = TRANSITION_BLEND if scene_preset == "transition" else TEMPERATURE_BLEND
+        final_color = lerp_color(preset_color, temperature_color, blend_factor)
+
+        r_val = final_color.r
+        g_val = final_color.g
+        b_val = final_color.b
+
+        intensity_multiplier = PRESET_INTENSITY_MULTIPLIER.get(scene_preset, 1.0)
+        fog_multiplier = PRESET_FOG_MULTIPLIER.get(scene_preset, 1.0)
+
+        dir_intensity = (DIRECTIONAL_INTENSITY_BASE + (lighting_intensity * DIRECTIONAL_INTENSITY_SCALE))
+        dir_intensity *= intensity_multiplier
+
+        fog_value = clamp(fog_density * fog_multiplier) * FOG_DENSITY_SCALE
+        wind_value = wind_strength * WIND_STRENGTH_SCALE
+
+        frame_number = time_to_frame_number(t, frame_rate)
+
+        # Point light color
         red_channel.add_key(frame_number, r_val)
         green_channel.add_key(frame_number, g_val)
         blue_channel.add_key(frame_number, b_val)
+
+        # Directional light color and intensity
+        dir_red_channel.add_key(frame_number, r_val)
+        dir_green_channel.add_key(frame_number, g_val)
+        dir_blue_channel.add_key(frame_number, b_val)
+        dir_intensity_channel.add_key(frame_number, dir_intensity)
+
+        if fog_density_channel:
+            fog_density_channel.add_key(frame_number, fog_value)
+
+        if wind_strength_channel:
+            wind_strength_channel.add_key(frame_number, wind_value)
         
     # 7. Add Transform Track (Scale) for PCG Driver
     # We will animate the Scale Z of the Actor.
@@ -221,8 +425,7 @@ def main():
         # Add slight base to avoid 0 scale
         scale_val = 1.0 + (energy * 4.0)
         
-        frame_idx = int(t * frame_rate.numerator / frame_rate.denominator)
-        frame_number = unreal.FrameNumber(frame_idx)
+        frame_number = time_to_frame_number(t, frame_rate)
         
         # Add keys
         scale_x.add_key(frame_number, scale_val)
@@ -237,22 +440,11 @@ def main():
 
     # 8. Add Sky Light for Global Atmosphere Control
     # Find or Spawn SkyLight
-    skylight_name = "MusicSkyLight"
-    found_sky = False
-    sky_actor = None
-    
-    # Check existing actors again
-    all_actors = unreal.EditorActorSubsystem().get_all_level_actors()
-    for actor in all_actors:
-        if actor.get_actor_label() == skylight_name:
-            sky_actor = actor
-            found_sky = True
-            break
-            
+    sky_actor = find_actor_by_label(SKY_LIGHT_NAME)
     if not sky_actor:
         # Spawn new one
         sky_actor = unreal.EditorLevelLibrary.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0,0,500))
-        sky_actor.set_actor_label(skylight_name)
+        sky_actor.set_actor_label(SKY_LIGHT_NAME)
         unreal.log("Spawned new MusicSkyLight.")
     else:
         unreal.log("Found existing MusicSkyLight.")
@@ -294,8 +486,7 @@ def main():
         
         sky_val = 0.5 + (energy * 100.0)
         
-        frame_idx = int(t * frame_rate.numerator / frame_rate.denominator)
-        frame_number = unreal.FrameNumber(frame_idx)
+        frame_number = time_to_frame_number(t, frame_rate)
         
         intensity_channel.add_key(frame_number, sky_val)
 
